@@ -28,7 +28,7 @@ body:has(.journal) {
   flex-direction: column;
   letter-spacing: -0.015em;
 }
-.journal[data-theme="dark"] {
+.journal:not([data-theme="light"]) {
   /* Reuse the portfolio’s Catppuccin Mocha palette. */
   --paper: var(--ctp-base);
   --ink: var(--ctp-text);
@@ -121,10 +121,10 @@ body:has(.journal) {
     font-weight: 500;
   }
   & .sun,
-  &[data-theme="dark"] .moon {
+  &:not([data-theme="light"]) .moon {
     display: none;
   }
-  &[data-theme="dark"] .sun {
+  &:not([data-theme="light"]) .sun {
     display: block;
   }
   & footer {
