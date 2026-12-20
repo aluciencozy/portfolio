@@ -43,6 +43,7 @@ export const sections: PortfolioSection[] = [
     accent: "green",
     children: [
       { label: "Vesta Credentialing", fileName: "vesta-credentialing.ts" },
+      { label: "redis-server-rs", fileName: "redis-server-rs.ts" },
       { label: "FE Arena", fileName: "fe-arena.ts" },
       { label: "DevDoctor", fileName: "devdoctor.ts" },
       { label: "TrueFan", fileName: "truefan.ts" },
@@ -78,6 +79,22 @@ export const projects: PortfolioProject[] = [
     highlights: [
       "Role-based access control (RBAC) securing healthcare records across 10+ custom views",
       "Auditable state-machine workflows for provider privileges and licensing",
+    ],
+  },
+  {
+    title: "redis-server-rs",
+    description:
+      "A Redis-compatible server written in Rust that supports transactions, replication, and append-only persistence.",
+    tags: ["Rust", "Tokio", "TCP", "RESP"],
+    status: "Personal project · 2026",
+    accent: "mauve",
+    href: "https://github.com/aluciencozy/my-redis",
+    image: "/projects/redis-server-rs.svg",
+    imageAlt:
+      "Local GET throughput with 50 clients rose from 699K requests per second at pipeline depth 1 to 2.66M at depth 16.",
+    highlights: [
+      "Implemented a RESP parser and blocking list operations so clients can wait for data without holding the database lock.",
+      "Eliminated a 41 ms delay with TCP_NODELAY, then batched replies to reach 2.66M GETs per second on localhost with 50 clients and 16 requests per pipeline.",
     ],
   },
   {

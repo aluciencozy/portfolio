@@ -41,6 +41,7 @@ export interface PortfolioProject {
   liveHref?: string;
   packageHref?: string;
   image?: string;
+  imageAlt?: string;
   imageFit?: "cover" | "contain";
   highlights: string[];
 }

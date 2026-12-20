@@ -84,9 +84,9 @@ function ProjectVisual({
       >
         <Image
           src={project.image}
-          alt={`${project.title} project screenshot`}
+          alt={project.imageAlt ?? `${project.title} project screenshot`}
           fill
-          sizes="(max-width: 800px) 100vw, 38vw"
+          sizes="(max-width: 800px) 100vw, (max-width: 1050px) 65vw, 38vw"
           className={
             project.imageFit === "contain"
               ? styles.projectImageContain
