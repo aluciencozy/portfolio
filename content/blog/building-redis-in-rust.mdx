@@ -1,0 +1,430 @@
+export const post = {
+  title: "Building my own Redis server in Rust",
+  date: "2026-12-20",
+  tags: ["Rust", "Tokio", "Redis"],
+  description: "I could tell you where Redis belonged in a system design interview. I had to look up how to set a key. So I built a server to learn Redis, Rust and Tokio."
+}
+
+I knew a decent amount about Redis for someone who had never used it.
+
+I’d spent a lot of time studying for system design interviews, so I knew where I’d put Redis in an architecture diagram. I knew it was an in-memory key-value store, I knew about replication and clustering, and for some reason I even knew you could use it for geospatial indexing.
+
+If you’d sat me down at a computer and asked me to store a value in Redis and get it back, I would’ve had to look up how to do both.
+
+I’d finished my first Rust project, [DevDoctor](https://github.com/aluciencozy/devdoctor), and I wanted to get better at Rust. I also wanted to learn [Tokio](https://tokio.rs/). I’d like to build a full-stack app with a Rust backend at some point, and Tokio comes up a lot in that space. I’d never used it either.
+
+So I figured I might as well try building Redis. There was also a slim chance I’d get to use Redis at work, which would’ve been a pretty good reason to finally learn how to use it.
+
+## Getting redis-cli to talk to me
+
+My [first implementation of `PING`](https://github.com/aluciencozy/redis-server-rs/commit/17ea8d1248a30c8a41e581491b5e112c186dbde4) didn’t even check if you sent `PING`. I left out the logging and error handling here.
+
+```rust
+let listener = TcpListener::bind("127.0.0.1:6379").unwrap();
+
+for stream in listener.incoming() {
+    let mut stream = stream.unwrap();
+    stream.write_all(b"+PONG\r\n").unwrap();
+}
+```
+
+I was using the standard library here. As soon as someone connected, I wrote a response and dropped the connection. To handle multiple commands from the same client, I had to keep the connection open and actually read from it.
+
+That introduced a problem. If I’m in a loop waiting for you to send another command, when do I get back to the top of the outer loop to accept somebody else’s connection?
+
+This is where I started using Tokio. Here’s the [accept loop from the next day](https://github.com/aluciencozy/redis-server-rs/blob/7f21ae389093bd1d356abb385c3595a1e47e2a09/src/main.rs).
+
+```rust
+loop {
+    let (socket, _) = listener.accept().await.unwrap();
+
+    tokio::spawn(async move {
+        handle_connection(socket).await;
+    });
+}
+```
+
+Each connection gets its own task. The task owns the socket, and when a read has to wait for more data, Tokio can run another task on that thread. Meanwhile the accept loop is free to pick up the next connection.
+
+I was still doing something kind of dumb here. I’d read up to 512 bytes and respond with one `PONG` every time I read anything. So if you sent me two `PING`s and I happened to read both at once, you’d only get one `PONG` back. You could also send me half a command and get a response before you even finished sending it.
+
+## What redis-cli sends over TCP
+
+I needed to figure out where one command ended and the next one started. So I looked at what `redis-cli` sends for a command like this.
+
+```bash
+redis-cli SET name Alex
+```
+
+Here’s how the CLI sends that command using the [Redis Serialization Protocol](https://redis.io/docs/latest/develop/reference/protocol-spec/), or RESP. I’m showing the carriage returns and line feeds as `\r\n` so you can see them.
+
+```text
+*3\r\n$3\r\nSET\r\n$4\r\nname\r\n$4\r\nAlex\r\n
+```
+
+The `*3` tells me I’m about to read an array with three items. Each of those items is a bulk string. The first one starts with `$3`, so after the next `\r\n` I read exactly three bytes and get `SET`. I do the same thing for `name` and `Alex`.
+
+At first glance the lengths seem a little redundant. Everything already has a `\r\n` after it, so why can’t I just split on that?
+
+Say I want to store two lines of text. The value itself could contain `\r\n`. I can even store bytes that aren’t valid UTF-8. Knowing exactly how many bytes to read lets me take the entire value without having to interpret any of it.
+
+That’s also why you’ll see `Vec<u8>` all over [my implementation](https://github.com/aluciencozy/redis-server-rs/blob/main/src/resp.rs), even for things Redis calls strings.
+
+## Writing the parser
+
+I started with bulk strings. Returning a vector of bytes was fine until I wanted to parse an array. An array can contain other arrays, so I needed a way to represent both. Here’s the part of my enum that handles those two types.
+
+```rust
+enum RespValue {
+    BulkString(Vec<u8>),
+    Array(Vec<RespValue>),
+    // Other variants omitted
+}
+```
+
+Both of those parsers have the same return type.
+
+```rust
+type ParseResult = Result<Option<(RespValue, usize)>, RespError>;
+```
+
+I feel like the easiest way to explain why I have an `Option` inside a `Result` here is to split a command in half.
+
+Say the client sends `SET name Alex` followed by `GET name`. TCP gives me an ordered stream of bytes. Those commands could arrive in my read buffer like this.
+
+```text
+Read 1   *3\r\n$3\r\nSET\r\n$4\r\nname\r\n$4\r\nAl
+Read 2   ex\r\n*2\r\n$3\r\nGET\r\n$4\r\nname\r\n
+```
+
+After the first read, I know the value is four bytes long and I only have two. There’s nothing wrong with the command. I just need the rest of it. So I return `Ok(None)` and leave everything in the buffer.
+
+After the second read, I have the rest of `Alex` and an entire second command. I return `Ok(Some((value, next_pos)))`. The `usize` tells the connection handler exactly where the first command ended.
+
+If I get something like `$four\r\n`, waiting for more bytes isn’t going to make that a valid length. That’s an `Err`.
+
+Here’s the part of `parse_bulk_string` that reads `Alex`. At this point I’ve already parsed the length and `payload_start` is the position of the `A`.
+
+```rust
+let payload_end = payload_start + payload_length as usize;
+
+let Some(next_pos) = parse_crlf(buf, payload_end)? else {
+    return Ok(None);
+};
+
+Ok(Some((
+    RespValue::BulkString(buf[payload_start..payload_end].to_vec()),
+    next_pos,
+)))
+```
+
+Basically I skip over the four bytes I’m supposed to have and check for the `\r\n` at the end. On that first read, the position I’m asking `parse_crlf` to check is actually past the end of my buffer. It checks the buffer length first, so I get `Ok(None)` back before I ever try to slice those bytes.
+
+This is how I use that same return type inside `parse_array`.
+
+```rust
+for _ in 0..payload_length {
+    let Some((value, pos)) = parse_resp(buf, next_pos)? else {
+        return Ok(None);
+    };
+
+    next_pos = pos;
+    array.push(value);
+}
+
+```
+
+For `SET name Alex`, the first two calls succeed and the third one needs more data. So the whole array returns `Ok(None)`. Once I get the rest of the bytes I end up parsing `SET` and `name` again. It’s a little wasteful, but it meant I didn’t have to keep track of where I was inside a partially parsed array. If an item is another array, `parse_resp` just calls `parse_array` again.
+
+I actually [messed up the read loop](https://github.com/aluciencozy/redis-server-rs/commit/1259b03a4d4601486ef508eb837c2d25542a7b85) when I moved this into its own struct. I’d check the buffer once, then go into a loop reading more data. So I could sit there adding bytes to the buffer forever without ever checking if I had a full command.
+
+Here’s basically what that loop looked like after the fix, with the disconnect handling left out.
+
+```rust
+loop {
+    if let Some((value, next_pos)) = parse_resp(&self.pending, 0)? {
+        self.pending.drain(..next_pos);
+        return Ok(Some(value));
+    }
+
+    let mut chunk = [0u8; 512];
+    let n = self.stream.read(&mut chunk).await?;
+    self.pending.extend_from_slice(&chunk[..n]);
+}
+```
+
+After that second read, `next_pos` points at the `*` at the start of `GET`. So I can remove just the `SET` bytes. The next time I call this function I already have the entire `GET` sitting there. If I tried reading from the socket first, I’d be waiting for the client to send me something while the client was waiting for me to respond.
+
+## Where the data lives
+
+Once I could turn bytes into a command, I could finally store something. I use a `HashMap<Vec<u8>, Entry>`. Here’s what an entry looks like now.
+
+```rust
+struct Entry {
+    value: Value,
+    expires_at: Option<Instant>,
+}
+
+enum Value {
+    String(Vec<u8>),
+    List(VecDeque<Vec<u8>>),
+}
+```
+
+If you want to follow along, start the server from the [repo](https://github.com/aluciencozy/redis-server-rs) with `cargo run --release --locked` and open `redis-cli` in another terminal.
+
+```text
+127.0.0.1:6379> SET name Alex PX 5000
+OK
+127.0.0.1:6379> GET name
+"Alex"
+```
+
+Wait five seconds and run `GET name` again. You’ll get `(nil)`.
+
+`PX 5000` means the key should expire in 5,000 milliseconds. I add that to `Instant::now()` and store the resulting deadline with the value. I pass the key, the value and that deadline to `set_string`.
+
+```rust
+pub(super) fn set_string(&mut self, key: Vec<u8>, value: Vec<u8>, expires_at: Option<Instant>) {
+    self.mark_modified(&key);
+
+    self.entries.insert(
+        key,
+        Entry {
+            value: Value::String(value),
+            expires_at,
+        },
+    );
+}
+```
+
+The `mark_modified` call sets a flag for each client watching that key. I use that flag later in `EXEC`.
+
+So what actually deletes the key after five seconds? If nobody touches it again, nothing. I check the deadline when I look up the key. Here’s the entire lookup function in [db.rs](https://github.com/aluciencozy/redis-server-rs/blob/main/src/db.rs).
+
+```rust
+fn get(&mut self, key: &[u8]) -> Option<&Entry> {
+    self.remove_if_expired(key);
+    self.entries.get(key)
+}
+```
+
+That means I could have a million expired keys sitting in memory if nobody ever looks them up again.
+
+Once I know whether the key exists, I still need to tell `redis-cli` what I found. Say you ran `SET name ""`. You stored an empty string, so you should get something different back than you would for a key that expired.
+
+```rust
+let value = db.get_string(&key)?;
+Ok(match value {
+    Some(bytes) => RespValue::BulkString(bytes),
+    None => RespValue::NullBulkString,
+})
+```
+
+Here’s what those two responses look like on the wire.
+
+```text
+$0\r\n\r\n    empty string
+$-1\r\n      missing key
+```
+
+I originally built replies by hand and [forgot a trailing `\r\n` on `LRANGE`](https://github.com/aluciencozy/redis-server-rs/commit/f4496fdc219924dbeab68ae55c78a91f601f1406). I ended up [writing an encoder](https://github.com/aluciencozy/redis-server-rs/commit/442e2273e63696c9c0b48dfbde0db429e0cc8ea8) for `RespValue`. Now when I return a list of strings I can hand it an array and it uses the same code I use for `GET` to encode each string.
+
+For lists I needed to push at either end and pop from the front, which is what `VecDeque` is good at. The part that took a little more thought was what to do when there was nothing to pop.
+
+## Waiting for another client
+
+Try running this with an empty list.
+
+```bash
+redis-cli BLPOP jobs 0
+```
+
+The zero means you’re willing to wait indefinitely. Leave that terminal open and run this in another one.
+
+```bash
+redis-cli RPUSH jobs build
+```
+
+The first terminal should print `jobs` and `build`. Basically I need the task handling the first connection to wait for something that happens in a completely different task.
+
+All of the connection tasks share an `Arc<ServerState>`. Inside it I have one mutex protecting the database. For something like `GET`, I can take the lock, grab the value and release the lock.
+
+If I hold that lock while `BLPOP` waits, the other client can’t get the lock to push anything.
+
+Say I check the list, see that it’s empty, release the lock, and *then* register myself as a waiting client. If you push something in between those last two steps, I could be waiting forever with an item sitting in the list.
+
+I ended up checking the list and registering the waiter while holding the same lock. I use a Tokio oneshot channel for each waiter. The database keeps the sending end. The task gets the receiving end, drops the lock and waits for one item.
+
+There’s another case I didn’t account for initially. What if I only want to wait a second and you push something right as that second ends?
+
+My original code passed the receiver directly into `timeout`. If the timeout won, I returned a null array. A push could’ve already taken the item out of the list and successfully sent it through the channel. Dropping the receiver at that point loses the item.
+
+The [fix](https://github.com/aluciencozy/redis-server-rs/commit/d5b3babbf5fc5cec52d41e5df571dd698e2b25fd) involved changing one of the arguments to `timeout`.
+
+```rust
+timeout(duration, &mut receiver).await
+```
+
+So basically I’m letting `timeout` borrow the receiver. When the timeout expires, I still own it and I can do this.
+
+```rust
+let mut db = store.lock().unwrap();
+
+receiver.close();
+db.prune_closed_waiters(&key);
+
+match receiver.try_recv() {
+    Ok(item) => item,
+    Err(_) => return Ok(RespValue::NullArray),
+}
+```
+
+`close` stops any new sends from succeeding. It still lets me read an item that’s already in the channel. So if you pushed `build` and the send succeeded right as my timer went off, `try_recv` gives me `build` and I can return it to the waiting client.
+
+## Running commands together
+
+One of my [transaction tests](https://github.com/aluciencozy/redis-server-rs/commit/5fd64f98d6b5ee2e42068bacea55c8854411f14b) uses that same `BLPOP jobs 0` command. Start with an empty list and leave the first client waiting again. In a second `redis-cli` session run this.
+
+```text
+MULTI
+RPUSH jobs a
+LPOP jobs
+RPUSH jobs b
+EXEC
+```
+
+The client that’s been waiting the whole time gets `b`. The `LPOP` inside the transaction gets `a`.
+
+`MULTI` starts a queue on your connection. When you type `RPUSH jobs a`, all I do is put that command in the queue and respond with `QUEUED`. Once you run `EXEC`, I lock the database and run everything you queued in order.
+
+My original `RPUSH` would immediately check if anyone was waiting on `jobs` and send them `a`. I was already holding the lock for the entire transaction at this point. The problem was I was giving away the item myself, inside the function that added it to the list.
+
+So I [changed `RPUSH` to remember which lists had clients waiting](https://github.com/aluciencozy/redis-server-rs/commit/39a7c5ca835a913a22b3d8e704601dd683f982c6). Here’s where I check those lists now, towards the end of `EXEC`.
+
+```rust
+for command in queue {
+    let reply = match dispatch_command(command, state, &mut db, client) {
+        Ok(reply) => reply,
+        Err(error) => error.into_reply(),
+    };
+
+    replies.push(reply);
+}
+
+db.flush_pending_waiters();
+```
+
+By the time I get to `flush_pending_waiters`, the `LPOP` in the transaction already took `a`. The only thing left for the first client is `b`.
+
+## Watching a key before a transaction
+
+Say I’m keeping track of a score. I read it, do some math in my application, then write the new score back. Someone else could’ve changed it while I was doing the math.
+
+Here’s a way to see that with two clients. In the first one, run these commands in the same `redis-cli` session.
+
+```text
+SET score 10
+WATCH score
+GET score
+MULTI
+SET score 15
+```
+
+Before you run `EXEC`, open another terminal and run `redis-cli INCR score`. Now go back to the first terminal and run `EXEC`. The transaction aborts and the score stays at 11.
+
+Without `WATCH`, I’d overwrite the other person’s change and set the score to 15. Locking the database during `EXEC` alone wouldn’t help because I read the score before I even ran `MULTI`.
+
+So when you run `WATCH score`, I register your client ID under `score` and give the database a reference to a boolean on your connection. I called it `dirty`. If you watch ten keys, all ten point to that same flag. This is what `mark_modified` does when someone changes one of them.
+
+```rust
+let Some(client_dirty_by_id) = self.watched_keys.get(key) else {
+    return;
+};
+
+for dirty in client_dirty_by_id.values() {
+    dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+```
+
+A watched key can also expire between `WATCH` and `EXEC`. Since I only remove expired keys when I access them, the flag could still be false if nobody’s touched `score` since it expired. So I do this with the database locked before running any of the queued commands.
+
+```rust
+// A watched key can expire even if no client reads it before EXEC.
+for key in &client.watched_keys {
+    db.remove_if_expired(key);
+}
+
+let dirty = client.dirty.load(Ordering::Relaxed);
+
+clear_watch_state(&mut db, client);
+
+if dirty {
+    return Ok(RespValue::NullArray);
+}
+```
+
+If the score expired, removing it sets the flag just like an `INCR` would. Either way you get `(nil)` back from `EXEC` and you can read the score again before retrying.
+
+## Sending writes to a replica
+
+I wanted to be able to start a second copy of my server, run `SET name Alex` on the first one and then `GET name` on the second one.
+
+I already had code for turning the bytes in a `SET` into a Rust enum. I was going to need those same bytes again to send the command to the replica. So instead of throwing them away like I did in the read loop earlier, I [switched the buffer to `BytesMut`](https://github.com/aluciencozy/redis-server-rs/commit/460d910188b79c0b8f146737613f78797c6b7b65) and [kept both](https://github.com/aluciencozy/redis-server-rs/commit/fa334f251476663344890b84173958562c53b133).
+
+```rust
+let raw = self.pending.split_to(next_pos).freeze();
+return Ok(Some(Frame { value, raw }));
+```
+
+`split_to` gives me everything up to the start of the next command. `freeze` gives me a `Bytes` I can share with the replicas without copying the entire command for each one.
+
+Each replica has its own queue. While I have the database locked I put the write into each queue, so every replica gets the writes in the order I applied them. A separate task for each replica handles writing to its socket.
+
+That also means I can send you `OK` before your write even makes it to the other server. If you want to wait for a replica, you can run both of these on the same connection to the primary.
+
+```text
+SET name Alex
+WAIT 1 1000
+```
+
+Basically you’re asking the primary to give one replica up to a second to acknowledge your last write. You get back the number of replicas that have caught up.
+
+I keep track of that by counting bytes. Say the primary has sent 1,000 bytes worth of commands and your write adds another 33. I save 1,033 on your connection. When a replica tells me it’s processed at least 1,033 bytes, I can count it towards your `WAIT`.
+
+I [got this wrong for replicas that connected late](https://github.com/aluciencozy/redis-server-rs/commit/7eb4a48159bd239f4ceac2c1365b456d47e5996e). During the handshake the replica sends `PSYNC ? -1` and the primary responds with something like this, followed by a snapshot.
+
+```text
++FULLRESYNC <replication_id> 1000\r\n
+```
+
+I was starting the replica’s counter at zero. So it could process your entire write and tell me it was at 33 while I was waiting for 1,033. I had to initialize it with the offset the primary gave me during the handshake.
+
+My snapshot is still empty, so a replica that joins late will only have the writes it received after connecting. Fixing the counter didn’t get it any of the old keys.
+
+## Reading my writes back from a file
+
+Once I had the raw bytes for replication, I could also append them to a file. If you run my server with `--appendonly yes` and set a few keys, the file basically looks like everything `redis-cli` sent me for those writes, one command right after the other.
+
+That’s the same thing I was already handling when I got multiple commands in one TCP read. Here’s the loop I use to [replay the append-only file](https://github.com/aluciencozy/redis-server-rs/commit/bef0830442a3bdfba22562c12772c0273f15844f) when the server starts up.
+
+```rust
+while !contents.is_empty() {
+    let Some((value, next_pos)) = parse_resp(&contents, 0)? else {
+        bail!("incomplete command at the end of the AOF");
+    };
+
+    let raw = contents.split_to(next_pos);
+    replay_write(Frame { value, raw }, state)?;
+}
+```
+
+If I get half a command over TCP, I can wait for the other half. If the file ends halfway through a command, there’s nothing left to read. So I return an error instead of starting the server with part of a write missing.
+
+I wait until I’m done replaying the file to attach it to the database for new writes. Otherwise I’d be appending the commands I just read right back to the same file.
+
+Replaying exactly what you sent me has some downsides. Take `SET name Alex PX 5000` again. If I restart the server tomorrow, I’ll replay that command and give `name` another five seconds. I also don’t log blocking pops yet, so a job you already took off a list can show up again after a restart.
+
+I put the rest of the [limitations and supported commands](https://github.com/aluciencozy/redis-server-rs#known-limitations) in the README.
+
+I’m still writing to that file while holding the same lock every other client needs to access the database. So I wanted to see how much that slowed things down. I’m writing a follow-up about the benchmarks and how I managed to go from 700,000 GETs a second to about 2,400 just by sending two at a time.

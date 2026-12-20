@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { education, experience, externalLinks, projects, skills } from "./data";
 import styles from "./portfolio.module.css";
 
@@ -13,6 +14,7 @@ export function StaticPortfolio() {
           and developer experience.
         </p>
         <nav aria-label="Professional links">
+          <Link href="/blog">Blog</Link>
           {externalLinks.map((link) => (
             <a href={link.href} key={link.type}>{link.label}</a>
           ))}

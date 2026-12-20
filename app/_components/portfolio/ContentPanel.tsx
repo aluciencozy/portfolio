@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import Image from "next/image";
 import { motion } from "motion/react";
 import { useRef } from "react";
@@ -179,6 +180,7 @@ function Overview({ onNavigate }: Pick<ContentPanelProps, "onNavigate">) {
             <button type="button" onClick={() => onNavigate("projects")}>
               View projects <ArrowRight size={15} />
             </button>
+            <Link href="/blog"><BookOpen size={15} /> Blog</Link>
             {github?.href && (
               <a href={github.href} target="_blank" rel="noreferrer">
                 <Code2 size={15} /> GitHub

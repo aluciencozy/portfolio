@@ -1657,7 +1657,6 @@
   .editorViewport { background: rgb(30 30 46 / 0.34); }
   .heroCopy h1 { font-size: clamp(2.35rem, 13vw, 3.6rem); }
   .heroActions { display: grid; grid-template-columns: 1fr 1fr; }
-  .heroActions button { grid-column: 1 / -1; }
   .metricsGrid { margin-top: 3.5rem; }
   .metricsGrid > div { min-height: 90px; padding: 14px 12px; }
   .sectionLabelRow { align-items: flex-start; flex-direction: column; }
