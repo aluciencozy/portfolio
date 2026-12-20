@@ -135,7 +135,7 @@ export const projects: PortfolioProject[] = [
     status: "Launched · Live app",
     accent: "teal",
     href: "https://github.com/aluciencozy/truefan",
-    liveHref: "https://truefan.dev",
+    liveHref: "https://www.truefan.dev/",
     image: "/projects/truefan.png",
     imageFit: "contain",
     highlights: [
