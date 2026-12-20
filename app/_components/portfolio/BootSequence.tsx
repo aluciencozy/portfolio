@@ -105,7 +105,7 @@ export function BootSequence({
                 <div><dt>education</dt><dd>Computer Science · UCF</dd></div>
                 <div><dt>gpa</dt><dd>4.0</dd></div>
                 <div><dt>focus</dt><dd>Full-stack systems &amp; developer experience</dd></div>
-                <div><dt>stack</dt><dd>TypeScript · React · Python · SQL</dd></div>
+                <div><dt>stack</dt><dd>Rust · TypeScript · React · Python · SQL</dd></div>
                 <div><dt>theme</dt><dd>Catppuccin Mocha</dd></div>
               </dl>
               <div className={styles.paletteDots} aria-label="Catppuccin Mocha palette">
