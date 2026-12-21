@@ -100,15 +100,16 @@ export const projects: PortfolioProject[] = [
   {
     title: "FE Arena",
     description:
-      "A real-time multiplayer UCF Computer Science exam-prep platform with private rooms and public matchmaking.",
+      "An unofficial study tool for UCF’s Computer Science Foundation Exam with 50 reviewed questions.",
     tags: ["React", "TypeScript", "Node.js", "Socket.IO", "WebAssembly"],
-    status: "In development · 2026",
+    status: "Launched · Live app",
     accent: "blue",
     href: "https://github.com/aluciencozy/fe-arena",
+    liveHref: "https://fearena.study",
     image: "/projects/fe-arena.png",
     highlights: [
-      "Server-authoritative match state machines, synchronized timers, secure server-side grading, and reconnect recovery",
-      "In-browser C execution using WebAssembly workers",
+      "Practice solo or play live five-question duels in private rooms or through public matchmaking.",
+      "The server handles timers, grading, and reconnects. A separate solo sandbox runs C in WebAssembly workers.",
     ],
   },
   {
