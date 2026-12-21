@@ -78,6 +78,21 @@ function ProjectVisual({
   project: PortfolioProject;
   index: number;
 }) {
+  if (project.video) {
+    return (
+      <video
+        className={`${styles.mediaSlot} ${styles.projectVideo}`}
+        src={project.video}
+        poster={project.image}
+        aria-label={project.imageAlt}
+        controls
+        playsInline
+        preload="none"
+      >
+        <a href={project.video}>Download the {project.title} demo</a>
+      </video>
+    );
+  }
   if (project.image) {
     return (
       <div
@@ -375,7 +390,7 @@ function ProjectCard({
     <article className={styles.projectCard} data-accent={project.accent}>
       <div className={styles.projectMedia}>
         <ProjectVisual project={project} index={index} />
-        <span className={styles.projectNumber}>0{index + 1}</span>
+        {!project.video && <span className={styles.projectNumber}>0{index + 1}</span>}
       </div>
       <div className={styles.projectBody}>
         <div className={styles.projectTopline}>

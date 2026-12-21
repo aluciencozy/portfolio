@@ -1147,6 +1147,13 @@
 
 .mediaSlotCompact { aspect-ratio: 16 / 8.5; border-radius: 8px; }
 
+.projectVideo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+}
+
 .projectVisual { --visual-accent: var(--ctp-blue); }
 .projectVisual[data-accent="green"] { --visual-accent: var(--ctp-green); }
 .projectVisual[data-accent="mauve"] { --visual-accent: var(--ctp-mauve); }

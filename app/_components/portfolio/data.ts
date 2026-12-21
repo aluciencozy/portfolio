@@ -89,9 +89,10 @@ export const projects: PortfolioProject[] = [
     status: "Personal project · 2026",
     accent: "mauve",
     href: "https://github.com/aluciencozy/my-redis",
-    image: "/projects/redis-server-rs.svg",
+    video: "/projects/redis-server-rs.mp4",
+    image: "/projects/redis-server-rs.png",
     imageAlt:
-      "Local GET throughput with 50 clients rose from 699K requests per second at pipeline depth 1 to 2.66M at depth 16.",
+      "Terminal demo: incrementing a counter, passing a job between two clients, and benchmarking SET and GET with 50 local clients.",
     highlights: [
       "Implemented a RESP parser and blocking list operations so clients can wait for data without holding the database lock.",
       "Eliminated a 41 ms delay with TCP_NODELAY, then batched replies to reach 2.66M GETs per second on localhost with 50 clients and 16 requests per pipeline.",
