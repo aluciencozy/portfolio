@@ -43,7 +43,6 @@ export interface PortfolioProject {
   image?: string;
   imageAlt?: string;
   imageFit?: "cover" | "contain";
-  video?: string;
   highlights: string[];
 }
 
