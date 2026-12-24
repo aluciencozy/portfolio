@@ -1,0 +1,131 @@
+.scroll {
+  overflow-x: auto;
+  margin: 1.5rem 0 2rem;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.scroll table {
+  width: 100%;
+  white-space: nowrap;
+  text-align: right;
+}
+.scroll caption {
+  text-align: left;
+  white-space: normal;
+  color: var(--ink);
+  font-weight: 600;
+  padding-bottom: 0.8rem;
+}
+.scroll :is(th, td) {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.scroll th {
+  color: var(--ink);
+  font-weight: 600;
+}
+.scroll thead {
+  background: var(--soft);
+}
+.scroll th:first-child {
+  text-align: left;
+  position: sticky;
+  left: 0;
+  background: var(--soft);
+}
+.scroll tbody th {
+  font-weight: 500;
+}
+.bars {
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.2;
+}
+.bars > div {
+  display: grid;
+  grid-template-columns: 7ch 1fr;
+  gap: 10px;
+  align-items: center;
+}
+.bars > div > div > div {
+  display: grid;
+  grid-template-columns: 1fr 5ch;
+  gap: 8px;
+  align-items: center;
+  text-align: right;
+}
+.bars i {
+  height: 9px;
+  background: var(--accent);
+  border-radius: 0 2px 2px 0;
+}
+.bars div + div > i {
+  background: var(--teal);
+}
+.details {
+  font-size: 14px;
+  border-top: 1px solid var(--rule);
+  margin-top: 20px;
+  padding-top: 14px;
+}
+.details summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.details .scroll {
+  margin: 12px 0 0;
+}
+.details caption {
+  display: none;
+}
+.tcp div {
+  display: flex;
+  justify-content: space-between;
+  margin: 1em 0 0.5em;
+  font-size: 15px;
+}
+.tcp ol {
+  margin-inline: 3ch;
+  border-inline: 1px solid var(--rule);
+  padding: 0 1em;
+  list-style: none;
+  text-align: center;
+  font-size: 15px;
+}
+.tcp li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 0.45em 0;
+}
+.tcp li:nth-child(-n + 2)::before,
+.tcp li:nth-child(n + 4)::before,
+.tcp li:nth-child(-n + 2)::after,
+.tcp li:nth-child(n + 4)::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--accent);
+}
+.tcp li:nth-child(3) {
+  background: var(--soft);
+  padding: 0.7em 1em;
+  border-radius: 5px;
+  font-size: 14px;
+}
+@media (max-width: 680px) {
+  .scroll,
+  .details,
+  .bars,
+  .tcp li:nth-child(3) {
+    font-size: 12px;
+  }
+  .scroll :is(th, td) {
+    padding: 8px;
+  }
+  .tcp ol {
+    margin-inline: 1.5ch;
+    padding: 0 0.5em;
+  }
+}

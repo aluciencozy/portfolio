@@ -1,0 +1,205 @@
+import { Chart, Results, TcpDelay } from "@/app/blog/Throughput"
+
+export const post = {
+  title: "Benchmarking my Redis server and finding a 41 ms TCP bottleneck",
+  date: "2026-12-23",
+  tags: ["Rust", "TCP", "Benchmarking"],
+  description: "I went from 700,000 GETs per second to 2,443 by sending two commands at a time. Somehow the benchmark still said my median latency was 0.071 ms."
+}
+
+I’d been getting around 700,000 GETs per second on the [Redis server I built in Rust](/blog/building-redis-in-rust). So I figured I’d try sending two commands at a time and see how much faster it was.
+
+I added `-P 2` to the same command I’d just run. These are the two results in order.
+
+```text
+GET: 700617.62 requests per second, p50=0.039 msec
+GET:   2442.55 requests per second, p50=0.071 msec
+```
+
+I’d lost over 99% of my throughput. What confused me was the number next to it. How was the benchmark still reporting a median latency of just 0.071 ms?
+
+## My first few runs
+
+This was my first time benchmarking anything like this. I used `redis-benchmark`, which on my machine is actually Valkey’s version of the tool. I had Valkey 9.2.1 installed, so I used that for comparison. I ran everything on localhost on Linux with an Intel Core i5-12400 and a release build of my server.
+
+Here’s one of the first commands I ran.
+
+```bash
+redis-benchmark -t set,get -n 100000 -c 50 -d 32 -r 1000 --threads 1 -q
+```
+
+That runs 100,000 SETs followed by 100,000 GETs. I had 50 clients picking from 1,000 possible keys and storing 32-byte values. I kept persistence off.
+
+I remember wondering why the number of threads I gave the benchmark would even matter. I was trying to see how fast my server could handle requests. I hadn’t really thought about how fast the benchmark could send them.
+
+Say my server can handle a million requests per second and the program I’m testing it with can only send 200,000. I could spend a week making the server twice as fast and still get the exact same result.
+
+Here’s what I got for GET.
+
+```text
+Benchmark threads    GETs/sec    p50
+1                     199,601    0.103 ms
+2                     200,000    0.063 ms
+4                     199,601    0.039 ms
+```
+
+With four threads I got the exact same throughput as I did with one, down to the nearest GET. Meanwhile the median latency dropped by more than half.
+
+I’d picked 100,000 requests because that sounded like a lot. At 200,000 requests a second I was basically running a half-second test. So I replaced `-n 100000` with `--duration 10` to give each command ten seconds and tried again.
+
+<Chart kind="threads" />
+
+Four threads got me up to 705,714 GETs per second with the same 0.039 ms median. I tried six and dropped back down to 597,415. The benchmark and my server were sharing a CPU, so adding threads to one could affect the other. I stuck with four for the rest of the tests.
+
+## Comparing CPU usage with Valkey
+
+I was hoping I’d get somewhere close to Valkey. So when I tried both with 50 clients and got around 702,000 GETs per second on mine and 352,000 on Valkey, I figured I should probably check how I had Valkey set up.
+
+My server was running on Tokio’s multithreaded runtime. Valkey was configured with one I/O thread. So I ran a separate comparison with a few different Valkey settings and measured CPU usage for both the server and the benchmark process. Each row averages two ten-second GET runs. I sampled CPU usage over the middle eight seconds of each run.
+
+<Results kind="cpu" />
+
+That 309% means my server used a little over three logical CPUs on average during the measurement window. The benchmark process used another three. With one I/O thread, Valkey was using less than one logical CPU on the server side.
+
+Once I set Valkey to four I/O threads, it handled about 741,000 GETs per second to my 712,000, with similar server CPU usage. I was honestly still pretty happy with that. I used four Valkey I/O threads for the final comparisons.
+
+## Sending two commands at a time
+
+Up to this point each client was sending a command, waiting for the response, then sending the next one. With [pipelining](https://redis.io/docs/latest/develop/using-commands/pipelining/), the client can send several commands before waiting for the replies.
+
+Here’s the test from the beginning of the post.
+
+```bash
+redis-benchmark -t set,get --duration 10 \
+  --threads 4 -c 50 -d 32 -r 1000 -P 2 -q
+```
+
+After seeing 2,443 GETs per second, I tried a depth of four. I got 4,885. At eight I got 9,763.
+
+Once I was sending at least two commands at a time, doubling the batch size pretty much doubled my throughput. I was still nowhere near what I got sending one at a time, but the numbers were consistent enough that I could work backwards.
+
+At a depth of two, each of my 50 clients sends two commands and waits for both replies. That’s 100 commands if they each do that once. At 2,443 commands per second, I’m basically getting through those 100 commands every 41 milliseconds.
+
+I did the same math for the other runs.
+
+```text
+ 2 × 50 /  2,443 ≈ 0.041 seconds
+ 4 × 50 /  4,885 ≈ 0.041 seconds
+16 × 50 / 19,522 ≈ 0.041 seconds
+64 × 50 / 77,941 ≈ 0.041 seconds
+```
+
+A client could send 64 commands and get all the replies back in about the time it took to get two. So I started looking at what happened between writing the first reply and the client getting the rest of them.
+
+## Where the 41 ms came from
+
+At the time, if I read two commands from a connection, I’d process the first one and write its reply to the socket. Then I’d process the second one and do another small write.
+
+TCP can hang on to that second write until the client acknowledges the first one. That’s [Nagle’s algorithm](https://man7.org/linux/man-pages/man7/tcp.7.html). It lets TCP combine small writes so it can send fewer packets.
+
+The client can also wait a little bit before sending an acknowledgment. Say it’s about to send another `GET` anyway. It can include the acknowledgment with that `GET` and save itself a packet. This is called a delayed ACK.
+
+Except in my case the client won’t send another `GET` until it gets the second reply.
+
+<TcpDelay />
+
+So the server could be waiting for an ACK while the client was waiting for the rest of its replies. Eventually the client’s timer runs out and it sends the ACK on its own.
+
+This is also where the 0.071 ms started making sense to me. [Valkey’s benchmark](https://github.com/valkey-io/valkey/blob/9.2.1/src/valkey-benchmark.c#L723-L734) records latency the first time the socket has data ready to read for a batch. So the timer can stop as soon as the first reply starts coming in. The client still has to wait for the second reply before it can send the next batch.
+
+Basically, the 0.071 ms told me how quickly I started getting data back. The 41 ms was my estimate for the whole batch.
+
+[Cloudflare ran into a similar 40 ms delay](https://blog.cloudflare.com/reducing-double-spend-latency-from-40-ms-to-less-than-1-ms-on-privacy-proxy/). I didn’t take a packet capture, so I can’t tell you exactly when each packet got sent on my machine. I could test that theory pretty easily though. I added one line to my connection handler to disable Nagle’s algorithm.
+
+```rust
+stream.set_nodelay(true)?;
+```
+
+Setting `TCP_NODELAY` on that socket lets the server send the second reply while it’s still waiting on the ACK for the first one.
+
+<Results kind="nodelay" />
+
+At depth two I went from **2,443 to 923,535 GETs per second**. The 41 ms pattern disappeared. With one command at a time, I was still right around 700,000.
+
+## Writing the replies together
+
+I’d just turned off a TCP feature that can combine small writes and the next thing I did was [combine small writes myself](https://github.com/aluciencozy/redis-server-rs/commit/8b87988a51b113fe7947e7ba053e47321ab1188e).
+
+Say I read eight complete commands from the socket. I already have all eight sitting in a buffer, so I can process them and write the replies together without waiting for the client to send me anything else.
+
+I gave each connection a reusable `Vec<u8>`. As I process commands, I encode the replies into that buffer in order. Once it reaches 16 KiB, I flush it. If I need to read more bytes from the client, I flush it then too. I don’t wait for more commands to fill up the buffer.
+
+There’s one more place I have to flush it. Say you send these together on an empty database.
+
+```text
+PING
+BLPOP jobs 0
+```
+
+The first command should get a `PONG` immediately. The second can wait forever for someone to push an item onto `jobs`. If I leave the first reply in the buffer, you might never see it. So I flush before running a command that can block.
+
+Here’s the [change in the connection loop](https://github.com/aluciencozy/redis-server-rs/blob/main/src/main.rs).
+
+```rust
+if commands::may_block(&frame) {
+    handler.flush_replies().await?;
+}
+```
+
+I compared two release builds, both with `TCP_NODELAY` enabled. I ran them in both orders and averaged two five-second runs per command after a one-second SET warmup. That’s why the starting numbers here are a little different from the single ten-second runs above.
+
+<Results kind="batching" />
+
+With 32-byte values, batching improved GET throughput by 33% at depth two and 14% at depth 16. With a single command it was about 1% slower. I also tried reserving 4 KiB for the input buffer. That didn’t help the deeper pipelines, so I left it out.
+
+## Running the comparison again
+
+At this point I had numbers for a few different versions of my server and I was trying to figure out which ones to put in the README. So I reran the comparison with both changes enabled, using four benchmark threads and four I/O threads on Valkey.
+
+I ran one server at a time with a fresh data directory and no replicas. For each test I warmed up with SET for a second, then measured SET and GET separately for five seconds each. I switched the order of the servers for the second round and averaged the two results. For p99 I averaged the two runs’ 99th percentiles.
+
+I started with 50 clients, 32-byte values and 1,000 possible keys. I changed the pipeline depth first, then went back to sending one command at a time for the remaining tests.
+
+<Chart kind="pipeline" />
+
+At depth four, my server and Valkey were within 1% of each other on GET. At eight, mine hit about 2.54 million GETs per second and pretty much stayed there. Valkey kept going all the way to 4.34 million at depth 64.
+
+SET flattened out even earlier for me. At depth four I got 2.14 million SETs per second. At depth 64 I got 2.11 million. You can expand the tables under the charts to see both commands.
+
+## Going up to 5,000 clients
+
+The first time I tried 5,000 clients I got `Too many open files`. I thought I’d hit a limit in my server. Raising the file descriptor limit in the shell running the benchmark was enough to get the test working.
+
+<Chart kind="clients" />
+
+I could’ve stopped at 25 clients and gotten pretty much the same throughput I got with 100. I went from 708,886 to 711,217 GETs per second.
+
+The part I would’ve missed is how much longer some of those requests took. At 25 clients, 99% of my GETs finished in about 0.067 ms or less. At 100 clients that went up to 0.179 ms and by 1,000 it was 1.759 ms.
+
+At 5,000 clients both servers were down around 400,000 GETs per second. My average p99 across the two runs was 8.115 ms and Valkey’s was 20.071 ms. I’d want more runs before drawing much of a conclusion from that gap.
+
+## Getting larger values
+
+I’d been asking for the same thousand tiny values over and over. So I went back to 50 clients and tried values up to 64 KiB each.
+
+<Chart kind="payload" />
+
+At 16 KiB I was getting 427,211 GETs per second. At 64 KiB I was down to 143,275. That last one works out to about **8.7 GiB of value data per second** on loopback, before counting any protocol overhead.
+
+I definitely wouldn’t expect to get that over my home network. The client and server didn’t even have to go through a physical network card here.
+
+## Writing to the append-only file
+
+I mentioned in the [first post](/blog/building-redis-in-rust#reading-my-writes-back-from-a-file) that I append each write to a file while I’m holding the database lock. So even if you’re just trying to read an unrelated key, you can end up waiting on my file write.
+
+For this test I ran SET for ten seconds at a time with `--appendfsync no`. The operating system could buffer writes. My server doesn’t implement a per-write sync policy, so this test only measures the cost of enabling the append log in that configuration.
+
+<Results kind="aof" />
+
+I went from 705,692 SETs per second to 450,485. I figured writing to a file would slow things down but I honestly wasn’t expecting to lose 36% of my throughput, especially with Valkey losing less than 1%.
+
+Before changing anything, I’d want to measure how long the append takes and how much time other clients spend waiting for the lock. I could give a separate Tokio task a queue of writes and let it handle the file. The part I’m unsure about is when I’d send you `OK`.
+
+Right now if the append fails, I can return an error and [stop accepting writes](https://github.com/aluciencozy/redis-server-rs/commit/27c2c06222a9323d6bb721186f75b94a8bb64f9b). If I send you `OK` as soon as I put your command in a queue and then my disk fills up, I’ve already told you the write succeeded. I left that one alone for now.
+
+I put the [benchmark commands and results](https://github.com/aluciencozy/redis-server-rs#benchmarks) in the README if you want to try them yourself.

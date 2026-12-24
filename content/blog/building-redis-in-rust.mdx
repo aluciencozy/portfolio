@@ -427,4 +427,4 @@ Replaying exactly what you sent me has some downsides. Take `SET name Alex PX 50
 
 I put the rest of the [limitations and supported commands](https://github.com/aluciencozy/redis-server-rs#known-limitations) in the README.
 
-I’m still writing to that file while holding the same lock every other client needs to access the database. So I wanted to see how much that slowed things down. I’m writing a follow-up about the benchmarks and how I managed to go from 700,000 GETs a second to about 2,400 just by sending two at a time.
+I’m still writing to that file while holding the same lock every other client needs to access the database. So I wanted to see how much that slowed things down. I [wrote a follow-up about the benchmarks](/blog/benchmarking-redis-in-rust) and how I managed to go from 700,000 GETs a second to about 2,400 just by sending two at a time.
